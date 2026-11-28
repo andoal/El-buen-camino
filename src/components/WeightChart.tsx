@@ -627,7 +627,7 @@ export const WeightChart: React.FC<WeightChartProps> = ({
         >
           <defs>
             <clipPath id="reto90-plot-clip">
-              <rect x={padLeft} y={padTop} width={plotW} height={plotH} />
+              <rect x={padLeft - 4} y={padTop - 4} width={plotW + 8} height={plotH + 8} />
             </clipPath>
           </defs>
 
@@ -810,56 +810,106 @@ export const WeightChart: React.FC<WeightChartProps> = ({
               />
             )}
 
-            {/* Series Polylines */}
-            {visibleKeys.map((k) => {
-              const pts = models.series[k];
-              if (!pts.length) return null;
-              const meta = SERIES_META[k];
-              return (
-                <polyline
-                  key={k}
-                  points={toPolylinePoints(pts)}
-                  fill="none"
-                  stroke={meta.color}
-                  strokeWidth={k === 'real' ? 2.5 : k === 'smooth' ? 2.25 : 2}
-                  strokeDasharray={meta.dashed ? '6 4' : undefined}
-                  strokeLinejoin="round"
-                  strokeLinecap="round"
-                />
-              );
-            })}
+            {/* Real data layer (rendered beneath trend/projection curves so dots never obscure lines) */}
+            {(() => {
+              const visibleReal = isVisible('real')
+                ? models.validRecords.filter((rec) => rec[0] >= a - 2 && rec[0] <= b + 2)
+                : [];
+              const pxPerPoint = plotW / Math.max(1, visibleReal.length);
+              const isDense = pxPerPoint < 13;
+              const baseDotR = isDense ? 1.9 : isNarrow ? 2.6 : 3.4;
+              const trendVisible = isVisible('smooth');
+              const realLineOpacity = trendVisible ? (isDense ? 0.42 : 0.65) : 0.95;
+              const realLineWidth = isDense ? 1.5 : 2.1;
+              const dotOpacity = isDense ? 0.75 : 0.92;
 
-            {/* Data points for Real records */}
-            {isVisible('real') &&
-              models.validRecords.map((rec) => {
-                if (rec[0] < a - 2 || rec[0] > b + 2) return null;
-                const cx = xPos(rec[0]);
-                const cy = yPos(rec[1]);
-                const isSelected = rec[0] === activeDay;
-                const isOrigin = isCustomOrigin && rec[0] === originDay;
-                return (
-                  <g key={rec[0]}>
-                    {isOrigin && (
-                      <circle
-                        cx={cx}
-                        cy={cy}
-                        r={9}
-                        fill="none"
-                        stroke="#2dd4bf"
-                        strokeWidth={2}
-                      />
-                    )}
-                    <circle
-                      cx={cx}
-                      cy={cy}
-                      r={isSelected ? 5.5 : 3.5}
-                      fill={rec[2] ? SERIES_META.real.color : '#0b1120'}
-                      stroke={isSelected ? '#ffffff' : SERIES_META.real.color}
-                      strokeWidth={isSelected ? 2 : 1.75}
+              return (
+                <>
+                  {isVisible('real') && models.series.real.length > 0 && (
+                    <polyline
+                      points={toPolylinePoints(models.series.real)}
+                      fill="none"
+                      stroke={SERIES_META.real.color}
+                      strokeOpacity={realLineOpacity}
+                      strokeWidth={realLineWidth}
+                      strokeLinejoin="round"
+                      strokeLinecap="round"
                     />
-                  </g>
-                );
-              })}
+                  )}
+
+                  {visibleReal.map((rec) => {
+                    const isSelected = rec[0] === activeDay;
+                    const isOrigin = isCustomOrigin && rec[0] === originDay;
+                    if (isSelected || isOrigin) return null;
+                    return (
+                      <circle
+                        key={rec[0]}
+                        cx={xPos(rec[0])}
+                        cy={yPos(rec[1])}
+                        r={baseDotR}
+                        fill={rec[2] ? SERIES_META.real.color : '#0b1120'}
+                        fillOpacity={rec[2] ? dotOpacity : 0.9}
+                        stroke={SERIES_META.real.color}
+                        strokeOpacity={dotOpacity}
+                        strokeWidth={isDense ? 1.1 : 1.5}
+                      />
+                    );
+                  })}
+
+                  {/* Trend & Projection Polylines on top of raw dots */}
+                  {visibleKeys
+                    .filter((k) => k !== 'real')
+                    .map((k) => {
+                      const pts = models.series[k];
+                      if (!pts.length) return null;
+                      const meta = SERIES_META[k];
+                      return (
+                        <polyline
+                          key={k}
+                          points={toPolylinePoints(pts)}
+                          fill="none"
+                          stroke={meta.color}
+                          strokeWidth={k === 'smooth' ? 2.4 : 2.1}
+                          strokeDasharray={meta.dashed ? '6 4' : undefined}
+                          strokeLinejoin="round"
+                          strokeLinecap="round"
+                        />
+                      );
+                    })}
+
+                  {/* Highlighted Active / Origin Real Dots on the very top layer */}
+                  {visibleReal.map((rec) => {
+                    const isSelected = rec[0] === activeDay;
+                    const isOrigin = isCustomOrigin && rec[0] === originDay;
+                    if (!isSelected && !isOrigin) return null;
+                    const cx = xPos(rec[0]);
+                    const cy = yPos(rec[1]);
+                    return (
+                      <g key={`top-${rec[0]}`}>
+                        {isOrigin && (
+                          <circle
+                            cx={cx}
+                            cy={cy}
+                            r={9}
+                            fill="none"
+                            stroke="#2dd4bf"
+                            strokeWidth={2}
+                          />
+                        )}
+                        <circle
+                          cx={cx}
+                          cy={cy}
+                          r={isSelected ? 5.2 : baseDotR + 1}
+                          fill={rec[2] ? SERIES_META.real.color : '#0b1120'}
+                          stroke={isSelected ? '#ffffff' : SERIES_META.real.color}
+                          strokeWidth={isSelected ? 2 : 1.75}
+                        />
+                      </g>
+                    );
+                  })}
+                </>
+              );
+            })()}
 
             {/* Projection Origin Vertical Guide when projecting from past */}
             {isCustomOrigin && (
