@@ -40,7 +40,8 @@ export const SERIES_META: Record<SeriesKey, SeriesMeta> = {
     label: 'Hall reducido',
     shortLabel: 'Hall red.',
     color: '#60a5fa',
-    description: 'Modelo metabólico exponencial basado en perfil e ingesta.',
+    description:
+      'Modelo metabólico exponencial (usa tus calorías si están rellenas o estima el balance desde tu ritmo observado).',
   },
   stat: {
     key: 'stat',
@@ -503,7 +504,7 @@ export function computeAllModels(
       else adherenceStatus = 'gaining';
     }
 
-    const ok =
+    const okExplicit =
       [
         p.age,
         p.heightCm,
@@ -514,26 +515,51 @@ export function computeAllModels(
         q.lunchDinnerKcal,
       ].every((v) => typeof v === 'number' && Number.isFinite(v)) && Boolean(p.sex);
 
-    const tdee = ok
-      ? (10 * w0 + 6.25 * (p.heightCm ?? 0) - 5 * (p.age ?? 0) + (p.sex === 'male' ? 5 : -161)) *
-        (p.pal ?? 1)
-      : 0;
-    const bmr = ok && p.pal ? tdee / p.pal : 0;
-    const intake = ok
+    const estHeight =
+      typeof p.heightCm === 'number' && Number.isFinite(p.heightCm) && p.heightCm >= 110
+        ? p.heightCm
+        : 173;
+    const estAge =
+      typeof p.age === 'number' && Number.isFinite(p.age) && p.age >= 15 ? p.age : 36;
+    const estPal =
+      typeof p.pal === 'number' && Number.isFinite(p.pal) && p.pal >= 1.1 ? p.pal : 1.45;
+    const estSexOffset = p.sex === 'female' ? -161 : 5;
+
+    const tdee = (10 * w0 + 6.25 * estHeight - 5 * estAge + estSexOffset) * estPal;
+    const bmr = tdee / estPal;
+
+    const explicitIntake = okExplicit
       ? (q.toastCount ?? 0) * (q.toastKcal ?? 37.5) +
         (q.hamSlices ?? 0) * (q.hamSliceKcal ?? 32.5) +
         (q.nutsGrams ?? 0) * (q.nutsKcalPerGram ?? 6) +
         (q.lunchDinnerKcal ?? 0) +
         (q.extraKcal ?? 0)
-      : 0;
+      : null;
 
-    if (ok) {
+    // When explicit diet intake isn't provided, infer effective intake from the observed 28d adaptive slope
+    // (~7700 kcal/kg tissue equivalent) with Hall's physiological time-constant
+    const inferredIntake =
+      explicitIntake !== null
+        ? explicitIntake
+        : activeAdaptiveSlope !== null
+        ? Math.max(900, tdee + activeAdaptiveSlope * 7700)
+        : null;
+
+    if (okExplicit && explicitIntake !== null) {
       energy = {
         ready: true,
         bmrKcal: Math.round(bmr),
         tdeeKcal: Math.round(tdee),
-        intakeKcal: Math.round(intake),
-        balanceKcal: Math.round(intake - tdee),
+        intakeKcal: Math.round(explicitIntake),
+        balanceKcal: Math.round(explicitIntake - tdee),
+      };
+    } else if (inferredIntake !== null) {
+      energy = {
+        ready: true,
+        bmrKcal: Math.round(bmr),
+        tdeeKcal: Math.round(tdee),
+        intakeKcal: Math.round(inferredIntake),
+        balanceKcal: Math.round(inferredIntake - tdee),
       };
     }
 
@@ -542,13 +568,14 @@ export function computeAllModels(
     const m = (q.hybridPhysiologyPercent ?? 50) / 100;
 
     // Safe Weight-Loss Channel: -0.35%/wk (anti-stagnation) to -1.00%/wk (muscle-sparing)
-    // Smoothly decays toward healthy lower floor (BMI 19.5 if height is known, or 0.76 * w0)
+    // Curves smoothly toward healthy optimal boundaries (BMI 21.5–23.5 when height is known)
     const heightM =
       typeof p.heightCm === 'number' && Number.isFinite(p.heightCm) && p.heightCm >= 110
         ? p.heightCm / 100
         : null;
-    const safeFloor = heightM ? 19.5 * heightM * heightM : w0 * 0.76;
-    const optimalMaintainCeiling = heightM ? 22.8 * heightM * heightM : w0 * 0.85;
+    const optLowFloor = heightM ? 21.5 * heightM * heightM : w0 * 0.78;
+    const optHighFloor = heightM ? 23.5 * heightM * heightM : w0 * 0.85;
+    const safeMinFloor = heightM ? 19.5 * heightM * heightM : w0 * 0.74;
 
     for (let j = t0; j <= projectionEndDay; j++) {
       const dt = j - t0;
@@ -561,26 +588,33 @@ export function computeAllModels(
         adaptive.push([j, av]);
       }
 
-      if (ok) {
+      let physVal: number | null = null;
+      if (inferredIntake !== null) {
         const hallFn = (ee: number, ii: number) =>
           w0 - ((ee - ii) / 22) * (1 - Math.exp((-Math.LN2 * dt) / 365));
-        const v = hallFn(tdee, intake);
-        phys.push([j, v]);
-        hybrid.push([j, m * (av ?? v) + (1 - m) * st]);
-        hallLow.push([j, hallFn(tdee * (1 + eu), Math.max(0, intake - iu))]);
-        hallHigh.push([j, hallFn(tdee * (1 - eu), intake + iu)]);
+        physVal = hallFn(tdee, inferredIntake);
+        phys.push([j, physVal]);
+        hallLow.push([j, hallFn(tdee * (1 + eu), Math.max(0, inferredIntake - iu))]);
+        hallHigh.push([j, hallFn(tdee * (1 - eu), inferredIntake + iu)]);
       }
 
-      if (w0 > optimalMaintainCeiling && w0 > safeFloor + 1) {
-        const e0 = w0 - safeFloor;
-        const kSlow = ((0.0035 * w0) / 7) / e0;
-        const kFast = ((0.01 * w0) / 7) / e0;
-        safeUpper.push([j, safeFloor + e0 * Math.exp(-kSlow * dt)]);
-        safeLower.push([j, safeFloor + e0 * Math.exp(-kFast * dt)]);
+      if (av !== null || physVal !== null) {
+        hybrid.push([j, m * (av ?? physVal!) + (1 - m) * st]);
+      }
+
+      if (w0 > optHighFloor + 0.8) {
+        const floorUpper = Math.min(w0 - 2, optHighFloor);
+        const floorLower = Math.min(w0 - 4, optLowFloor);
+        const eUpper = w0 - floorUpper;
+        const eLower = w0 - floorLower;
+        const kSlow = ((0.0035 * w0) / 7) / eUpper;
+        const kFast = ((0.01 * w0) / 7) / eLower;
+        safeUpper.push([j, floorUpper + eUpper * Math.exp(-kSlow * dt)]);
+        safeLower.push([j, floorLower + eLower * Math.exp(-kFast * dt)]);
       } else {
-        // Already at or below healthy maintenance zone: steady ±0.6 kg maintenance corridor
+        // Already at or inside healthy optimal zone: gentle maintenance corridor
         safeUpper.push([j, w0 + 0.6]);
-        safeLower.push([j, Math.max(safeFloor, w0 - 0.6)]);
+        safeLower.push([j, Math.max(safeMinFloor, w0 - 0.6)]);
       }
     }
 

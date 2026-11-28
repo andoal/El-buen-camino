@@ -140,8 +140,9 @@ export const WeightChart: React.FC<WeightChartProps> = ({
       values.push(refW);
     }
 
-    if (zoomMode === 'healthy' && models.healthyTarget.hasHeight) {
+    if ((showHealthyZone || zoomMode === 'healthy') && models.healthyTarget.hasHeight && zoomMode !== 'fixed') {
       if (models.healthyTarget.optimalLowKg !== null) values.push(models.healthyTarget.optimalLowKg);
+      if (models.healthyTarget.optimalHighKg !== null) values.push(models.healthyTarget.optimalHighKg);
       if (models.healthyTarget.recommendedTargetKg !== null)
         values.push(models.healthyTarget.recommendedTargetKg);
       if (models.healthyTarget.whoMaxKg !== null) values.push(models.healthyTarget.whoMaxKg);
@@ -175,6 +176,7 @@ export const WeightChart: React.FC<WeightChartProps> = ({
     showRefBand,
     showUncBand,
     showSafeChannel,
+    showHealthyZone,
     a,
     b,
     zoomMode,
@@ -687,23 +689,36 @@ export const WeightChart: React.FC<WeightChartProps> = ({
                     y={yPos(healthyTarget.optimalHighKg)}
                     width={plotW}
                     height={Math.max(
-                      2,
+                      4,
                       yPos(healthyTarget.optimalLowKg) - yPos(healthyTarget.optimalHighKg)
                     )}
                     fill="#34d399"
-                    opacity={0.09}
+                    opacity={0.14}
                   />
                   {healthyTarget.whoMaxKg !== null && (
-                    <line
-                      x1={padLeft}
-                      x2={padLeft + plotW}
-                      y1={yPos(healthyTarget.whoMaxKg)}
-                      y2={yPos(healthyTarget.whoMaxKg)}
-                      stroke="#34d399"
-                      strokeOpacity={0.35}
-                      strokeWidth={1}
-                      strokeDasharray="3 5"
-                    />
+                    <g>
+                      <line
+                        x1={padLeft}
+                        x2={padLeft + plotW}
+                        y1={yPos(healthyTarget.whoMaxKg)}
+                        y2={yPos(healthyTarget.whoMaxKg)}
+                        stroke="#34d399"
+                        strokeOpacity={0.45}
+                        strokeWidth={1}
+                        strokeDasharray="3 5"
+                      />
+                      <text
+                        x={padLeft + plotW - 8}
+                        y={yPos(healthyTarget.whoMaxKg) - 5}
+                        textAnchor="end"
+                        fill="#6ee7b7"
+                        fillOpacity={0.85}
+                        fontSize={10}
+                        className="font-mono-tabular"
+                      >
+                        Normopeso &lt; {formatKg(healthyTarget.whoMaxKg)} kg
+                      </text>
+                    </g>
                   )}
                   {healthyTarget.recommendedTargetKg !== null && (
                     <g>
@@ -713,8 +728,8 @@ export const WeightChart: React.FC<WeightChartProps> = ({
                         y1={yPos(healthyTarget.recommendedTargetKg)}
                         y2={yPos(healthyTarget.recommendedTargetKg)}
                         stroke="#34d399"
-                        strokeOpacity={0.7}
-                        strokeWidth={1.25}
+                        strokeOpacity={0.8}
+                        strokeWidth={1.35}
                         strokeDasharray="6 4"
                       />
                       <text
@@ -724,7 +739,7 @@ export const WeightChart: React.FC<WeightChartProps> = ({
                         fontSize={10.5}
                         className="font-mono-tabular"
                       >
-                        Punto óptimo ~{formatKg(healthyTarget.recommendedTargetKg)} kg
+                        Zona saludable · óptimo ~{formatKg(healthyTarget.recommendedTargetKg)} kg
                       </text>
                     </g>
                   )}
