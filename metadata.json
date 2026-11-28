@@ -1,0 +1,6 @@
+{
+  "name": "Reto 90",
+  "description": "Seguimiento de peso corporal con proyecciones metabólicas adaptativas y análisis de tendencias.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
