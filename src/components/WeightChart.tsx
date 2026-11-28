@@ -659,15 +659,23 @@ export const WeightChart: React.FC<WeightChartProps> = ({
           })}
 
           {/* X-Axis Labels */}
-          {xTicks.map((day) => {
+          {xTicks.map((day, idx) => {
             const px = xPos(day);
             const iso = offsetToDate(dataset.baseDate, day);
+            const anchor =
+              xTicks.length > 1
+                ? idx === 0
+                  ? 'start'
+                  : idx === xTicks.length - 1
+                  ? 'end'
+                  : 'middle'
+                : 'middle';
             return (
               <text
                 key={day}
                 x={px}
                 y={chartHeight - 8}
-                textAnchor="middle"
+                textAnchor={anchor}
                 fill="#94a3b8"
                 fontSize={isNarrow ? 10.5 : 11.5}
                 className="font-mono-tabular"
@@ -696,52 +704,28 @@ export const WeightChart: React.FC<WeightChartProps> = ({
                     opacity={0.14}
                   />
                   {healthyTarget.whoMaxKg !== null && (
-                    <g>
-                      <line
-                        x1={padLeft}
-                        x2={padLeft + plotW}
-                        y1={yPos(healthyTarget.whoMaxKg)}
-                        y2={yPos(healthyTarget.whoMaxKg)}
-                        stroke="#34d399"
-                        strokeOpacity={0.45}
-                        strokeWidth={1}
-                        strokeDasharray="3 5"
-                      />
-                      <text
-                        x={padLeft + plotW - 8}
-                        y={yPos(healthyTarget.whoMaxKg) - 5}
-                        textAnchor="end"
-                        fill="#6ee7b7"
-                        fillOpacity={0.85}
-                        fontSize={10}
-                        className="font-mono-tabular"
-                      >
-                        Normopeso &lt; {formatKg(healthyTarget.whoMaxKg)} kg
-                      </text>
-                    </g>
+                    <line
+                      x1={padLeft}
+                      x2={padLeft + plotW}
+                      y1={yPos(healthyTarget.whoMaxKg)}
+                      y2={yPos(healthyTarget.whoMaxKg)}
+                      stroke="#34d399"
+                      strokeOpacity={0.45}
+                      strokeWidth={1}
+                      strokeDasharray="3 5"
+                    />
                   )}
                   {healthyTarget.recommendedTargetKg !== null && (
-                    <g>
-                      <line
-                        x1={padLeft}
-                        x2={padLeft + plotW}
-                        y1={yPos(healthyTarget.recommendedTargetKg)}
-                        y2={yPos(healthyTarget.recommendedTargetKg)}
-                        stroke="#34d399"
-                        strokeOpacity={0.8}
-                        strokeWidth={1.35}
-                        strokeDasharray="6 4"
-                      />
-                      <text
-                        x={padLeft + 8}
-                        y={yPos(healthyTarget.recommendedTargetKg) - 5}
-                        fill="#6ee7b7"
-                        fontSize={10.5}
-                        className="font-mono-tabular"
-                      >
-                        Zona saludable · óptimo ~{formatKg(healthyTarget.recommendedTargetKg)} kg
-                      </text>
-                    </g>
+                    <line
+                      x1={padLeft}
+                      x2={padLeft + plotW}
+                      y1={yPos(healthyTarget.recommendedTargetKg)}
+                      y2={yPos(healthyTarget.recommendedTargetKg)}
+                      stroke="#34d399"
+                      strokeOpacity={0.8}
+                      strokeWidth={1.35}
+                      strokeDasharray="6 4"
+                    />
                   )}
                 </g>
               )}
@@ -935,6 +919,120 @@ export const WeightChart: React.FC<WeightChartProps> = ({
               strokeWidth={1}
               strokeDasharray="3 4"
             />
+
+            {/* Smart Threshold Pill Badges (rendered above curves & lines with dark backing for crisp contrast) */}
+            {showHealthyZone &&
+              healthyTarget.hasHeight &&
+              (() => {
+                const clearanceForSide = (targetKg: number, side: 'left' | 'right'): number => {
+                  const targetPy = yPos(targetKg);
+                  const span = b - a;
+                  const t0 = side === 'left' ? a : a + span * 0.65;
+                  const t1 = side === 'left' ? a + span * 0.35 : b;
+                  let minDist = Infinity;
+                  for (let i = 0; i <= 6; i++) {
+                    const t = t0 + ((t1 - t0) * i) / 6;
+                    for (const k of visibleKeys) {
+                      const val = interpolateSeries(models.series[k], t);
+                      if (val !== null && Number.isFinite(val)) {
+                        minDist = Math.min(minDist, Math.abs(yPos(val) - targetPy));
+                      }
+                    }
+                  }
+                  return minDist;
+                };
+
+                const badges: Array<{
+                  key: string;
+                  label: string;
+                  kg: number;
+                  strokeOpacity: number;
+                  textColor: string;
+                  preferredSide: 'left' | 'right';
+                }> = [];
+
+                if (healthyTarget.whoMaxKg !== null) {
+                  const kg = healthyTarget.whoMaxKg;
+                  const leftC = clearanceForSide(kg, 'left');
+                  const rightC = clearanceForSide(kg, 'right');
+                  badges.push({
+                    key: 'who',
+                    label: `Normopeso < ${formatKg(kg)} kg`,
+                    kg,
+                    strokeOpacity: 0.35,
+                    textColor: '#a7f3d0',
+                    preferredSide: leftC >= rightC ? 'left' : 'right',
+                  });
+                }
+
+                if (healthyTarget.recommendedTargetKg !== null) {
+                  const kg = healthyTarget.recommendedTargetKg;
+                  const leftC = clearanceForSide(kg, 'left');
+                  const rightC = clearanceForSide(kg, 'right');
+                  let side: 'left' | 'right' = leftC >= rightC ? 'left' : 'right';
+                  if (
+                    badges.length === 1 &&
+                    badges[0].preferredSide === side &&
+                    Math.abs(yPos(badges[0].kg) - yPos(kg)) < 24
+                  ) {
+                    side = side === 'left' ? 'right' : 'left';
+                  }
+                  badges.push({
+                    key: 'opt',
+                    label: isNarrow
+                      ? `Óptimo ~${formatKg(kg)} kg`
+                      : `Zona saludable · óptimo ~${formatKg(kg)} kg`,
+                    kg,
+                    strokeOpacity: 0.5,
+                    textColor: '#6ee7b7',
+                    preferredSide: side,
+                  });
+                }
+
+                return badges.map((badge) => {
+                  const lineY = yPos(badge.kg);
+                  if (lineY < padTop - 4 || lineY > padTop + plotH + 4) return null;
+                  const boxH = 18;
+                  const boxW = Math.round(badge.label.length * 6.1 + 14);
+                  const placeAbove = lineY - boxH - 4 >= padTop;
+                  const boxY = Math.max(
+                    padTop + 1,
+                    Math.min(padTop + plotH - boxH - 1, placeAbove ? lineY - boxH - 4 : lineY + 4)
+                  );
+                  const boxX =
+                    badge.preferredSide === 'left'
+                      ? padLeft + 6
+                      : padLeft + plotW - boxW - 6;
+
+                  return (
+                    <g key={badge.key} className="pointer-events-none">
+                      <rect
+                        x={boxX}
+                        y={boxY}
+                        width={boxW}
+                        height={boxH}
+                        rx={4}
+                        fill="#0b1120"
+                        fillOpacity={0.9}
+                        stroke="#34d399"
+                        strokeOpacity={badge.strokeOpacity}
+                        strokeWidth={0.8}
+                      />
+                      <text
+                        x={boxX + boxW / 2}
+                        y={boxY + boxH / 2 + 0.5}
+                        textAnchor="middle"
+                        dominantBaseline="central"
+                        fill={badge.textColor}
+                        fontSize={10}
+                        className="font-mono-tabular"
+                      >
+                        {badge.label}
+                      </text>
+                    </g>
+                  );
+                });
+              })()}
           </g>
         </svg>
 
