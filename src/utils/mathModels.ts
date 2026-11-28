@@ -33,7 +33,8 @@ export const SERIES_META: Record<SeriesKey, SeriesMeta> = {
     label: 'Hall adaptativo',
     shortLabel: 'Adaptativo',
     color: '#a78bfa',
-    description: 'Ajuste robusto (Theil-Sen) de la pendiente observada en 28 días.',
+    description:
+      'Proyección exponencial desde tu ritmo de los últimos 28 días (amortiguada por límite fisiológico).',
   },
   phys: {
     key: 'phys',
@@ -41,7 +42,7 @@ export const SERIES_META: Record<SeriesKey, SeriesMeta> = {
     shortLabel: 'Hall red.',
     color: '#60a5fa',
     description:
-      'Modelo metabólico exponencial (usa tus calorías si están rellenas o estima el balance desde tu ritmo observado).',
+      'Modelo energético de Hall: estima dónde se equilibraría tu peso si mantuvieras este mismo balance calórico.',
   },
   stat: {
     key: 'stat',
@@ -205,14 +206,26 @@ export function adaptiveFit(records: WeightRecord[]): number | null {
   return (slopes[Math.floor((n - 1) / 2)] + slopes[Math.floor(n / 2)]) / 2;
 }
 
-export function adaptiveValue(records: WeightRecord[], targetDay: number): number | null {
+export function adaptiveValue(
+  records: WeightRecord[],
+  targetDay: number,
+  minEquilibriumKg?: number
+): number | null {
   if (!records.length) return null;
   const last = records[records.length - 1];
   const [t, w] = last;
   const windowRecords = records.filter((z) => z[0] >= t - 28);
   const s = adaptiveFit(windowRecords);
   if (s === null) return null;
-  return w + ((s * 365) / Math.LN2) * (-Math.expm1((-Math.LN2 * (targetDay - t)) / 365));
+  const dt = targetDay - t;
+  if (s >= 0 || dt <= 0) {
+    return w + ((s * 365) / Math.LN2) * (-Math.expm1((-Math.LN2 * dt) / 365));
+  }
+  const floor = minEquilibriumKg ?? w * 0.62;
+  const rawMaxDrop = (-s * 365) / Math.LN2;
+  const maxDrop = Math.min(rawMaxDrop, Math.max(0.5, w - floor));
+  const tau = maxDrop / -s;
+  return w - maxDrop * (-Math.expm1(-dt / tau));
 }
 
 export function computeMaxDay(
@@ -313,22 +326,26 @@ function computeHealthyTarget(
   const originW = originRecord?.[1] ?? refWeight;
   let adaptiveEquilibriumKg: number | null = null;
   if (originW !== null && adaptiveSlope !== null && adaptiveSlope < -0.001) {
-    const eq = originW + (adaptiveSlope * 365) / Math.LN2;
-    if (eq >= 35 && eq < originW) {
+    const rawDrop = (-adaptiveSlope * 365) / Math.LN2;
+    const boundedDrop = Math.min(rawDrop, Math.max(0.5, originW - whoMinKg));
+    const eq = originW - boundedDrop;
+    if (eq >= whoMinKg - 0.1 && eq < originW) {
       adaptiveEquilibriumKg = eq;
     }
   }
 
-  // Compute crossing days from originRecord
+  // Compute crossing days from originRecord using bounded physiological equilibrium
   const solveHallDays = (targetKg: number): number | null => {
     if (originW === null || adaptiveSlope === null || adaptiveSlope >= -0.0005) return null;
     if (originW <= targetKg) return 0;
-    const maxDelta = (-adaptiveSlope * 365) / Math.LN2;
+    const rawMaxDelta = (-adaptiveSlope * 365) / Math.LN2;
+    const maxDelta = Math.min(rawMaxDelta, Math.max(0.5, originW - whoMinKg));
+    const tau = maxDelta / -adaptiveSlope;
     const neededDrop = originW - targetKg;
     if (neededDrop >= maxDelta * 0.98) return null; // Asymptote doesn't reach targetKg
     const ratio = 1 - neededDrop / maxDelta;
     if (ratio <= 0) return null;
-    const days = (-365 / Math.LN2) * Math.log(ratio);
+    const days = -tau * Math.log(ratio);
     return days > 0 && days <= 730 ? Math.round(days) : null;
   };
 
@@ -536,13 +553,22 @@ export function computeAllModels(
         (q.extraKcal ?? 0)
       : null;
 
-    // When explicit diet intake isn't provided, infer effective intake from the observed 28d adaptive slope
-    // (~7700 kcal/kg tissue equivalent) with Hall's physiological time-constant
+    // When explicit diet intake isn't provided, infer effective intake from the observed 28d adaptive slope.
+    // Rapid early drops (> ~1%/wk or short windows) include water/glycogen (~4200 kcal/kg rather than 7700),
+    // and implied sustainable intake is floored so long-range Hall projections don't imply starvation.
+    const spanDays = recent.length >= 2 ? recent[recent.length - 1][0] - recent[0][0] : 0;
+    const weeklyDropPct =
+      activeAdaptiveSlope !== null && w0 > 0 ? (-activeAdaptiveSlope * 7 * 100) / w0 : 0;
+    const energyEquivKcalPerKg =
+      spanDays < 21 || weeklyDropPct > 1.1
+        ? Math.max(4200, 7700 - Math.max(0, weeklyDropPct - 1.0) * 1800)
+        : 7700;
+    const sustainableFloorKcal = Math.max(1200, Math.round(tdee * 0.62));
     const inferredIntake =
       explicitIntake !== null
         ? explicitIntake
         : activeAdaptiveSlope !== null
-        ? Math.max(900, tdee + activeAdaptiveSlope * 7700)
+        ? Math.max(sustainableFloorKcal, tdee + activeAdaptiveSlope * energyEquivKcalPerKg)
         : null;
 
     if (okExplicit && explicitIntake !== null) {
@@ -575,7 +601,7 @@ export function computeAllModels(
         : null;
     const optLowFloor = heightM ? 21.5 * heightM * heightM : w0 * 0.78;
     const optHighFloor = heightM ? 23.5 * heightM * heightM : w0 * 0.85;
-    const safeMinFloor = heightM ? 19.5 * heightM * heightM : w0 * 0.74;
+    const safeMinFloor = heightM ? 18.5 * heightM * heightM : w0 * 0.62;
 
     for (let j = t0; j <= projectionEndDay; j++) {
       const dt = j - t0;
@@ -584,14 +610,23 @@ export function computeAllModels(
 
       let av: number | null = null;
       if (activeAdaptiveSlope !== null) {
-        av = w0 + ((activeAdaptiveSlope * 365) / Math.LN2) * (-Math.expm1((-Math.LN2 * dt) / 365));
+        if (activeAdaptiveSlope < 0) {
+          const rawMaxDrop = (-activeAdaptiveSlope * 365) / Math.LN2;
+          const maxDrop = Math.min(rawMaxDrop, Math.max(0.5, w0 - safeMinFloor));
+          const tau = maxDrop / -activeAdaptiveSlope;
+          av = w0 - maxDrop * (-Math.expm1(-dt / tau));
+        } else {
+          av = w0 + ((activeAdaptiveSlope * 365) / Math.LN2) * (-Math.expm1((-Math.LN2 * dt) / 365));
+        }
         adaptive.push([j, av]);
       }
 
       let physVal: number | null = null;
       if (inferredIntake !== null) {
-        const hallFn = (ee: number, ii: number) =>
-          w0 - ((ee - ii) / 22) * (1 - Math.exp((-Math.LN2 * dt) / 365));
+        const hallFn = (ee: number, ii: number) => {
+          const rawW = w0 - ((ee - ii) / 22) * (1 - Math.exp((-Math.LN2 * dt) / 365));
+          return Math.max(safeMinFloor, rawW);
+        };
         physVal = hallFn(tdee, inferredIntake);
         phys.push([j, physVal]);
         hallLow.push([j, hallFn(tdee * (1 + eu), Math.max(0, inferredIntake - iu))]);
