@@ -29,6 +29,7 @@ import { HeroMetrics } from './components/HeroMetrics';
 import { QuickLogForm } from './components/QuickLogForm';
 import { WeightChart } from './components/WeightChart';
 import { HealthyJourneyCard } from './components/HealthyJourneyCard';
+import { OfflineIndicator } from './components/OfflineIndicator';
 
 const HistoryTable = lazy(() =>
   import('./components/HistoryTable').then((m) => ({ default: m.HistoryTable }))
@@ -552,6 +553,7 @@ export default function App() {
           />
         </Suspense>
       )}
+      <OfflineIndicator />
     </div>
   );
 }

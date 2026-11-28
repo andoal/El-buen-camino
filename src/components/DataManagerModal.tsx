@@ -13,6 +13,7 @@ import {
 } from './Icons';
 import type { Reto90Dataset } from '../types/reto90';
 import { AI_JSON_SCHEMA_PROMPT, validateDataset } from '../utils/mathModels';
+import { PWAInstallButton } from './PWAInstallButton';
 
 export type DataModalView = 'menu' | 'ai-prompt';
 
@@ -302,6 +303,7 @@ export const DataManagerModal: React.FC<DataManagerModalProps> = ({
           </div>
         ) : (
           <div className="space-y-2.5">
+            <PWAInstallButton variant="card" />
             <button
               type="button"
               onClick={() => fileRef.current?.click()}

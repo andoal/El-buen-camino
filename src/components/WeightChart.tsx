@@ -810,18 +810,39 @@ export const WeightChart: React.FC<WeightChartProps> = ({
               />
             )}
 
-            {/* Real data layer (rendered beneath trend/projection curves so dots never obscure lines) */}
+            {/* Trend & Projection Polylines beneath the real data line & nodes */}
+            {visibleKeys
+              .filter((k) => k !== 'real')
+              .map((k) => {
+                const pts = models.series[k];
+                if (!pts.length) return null;
+                const meta = SERIES_META[k];
+                return (
+                  <polyline
+                    key={k}
+                    points={toPolylinePoints(pts)}
+                    fill="none"
+                    stroke={meta.color}
+                    strokeWidth={k === 'smooth' ? 2.4 : 2.1}
+                    strokeDasharray={meta.dashed ? '6 4' : undefined}
+                    strokeLinejoin="round"
+                    strokeLinecap="round"
+                  />
+                );
+              })}
+
+            {/* Real data line & nodes on top of all other curves (highest z-index) */}
             {(() => {
               const visibleReal = isVisible('real')
                 ? models.validRecords.filter((rec) => rec[0] >= a - 2 && rec[0] <= b + 2)
                 : [];
               const pxPerPoint = plotW / Math.max(1, visibleReal.length);
               const isDense = pxPerPoint < 13;
-              const baseDotR = isDense ? 1.9 : isNarrow ? 2.6 : 3.4;
+              const baseDotR = isDense ? 2.1 : isNarrow ? 2.8 : 3.4;
               const trendVisible = isVisible('smooth');
-              const realLineOpacity = trendVisible ? (isDense ? 0.42 : 0.65) : 0.95;
-              const realLineWidth = isDense ? 1.5 : 2.1;
-              const dotOpacity = isDense ? 0.75 : 0.92;
+              const realLineOpacity = trendVisible ? (isDense ? 0.78 : 0.9) : 0.96;
+              const realLineWidth = isDense ? 1.6 : 2.15;
+              const dotOpacity = isDense ? 0.92 : 0.98;
 
               return (
                 <>
@@ -848,34 +869,13 @@ export const WeightChart: React.FC<WeightChartProps> = ({
                         cy={yPos(rec[1])}
                         r={baseDotR}
                         fill={rec[2] ? SERIES_META.real.color : '#0b1120'}
-                        fillOpacity={rec[2] ? dotOpacity : 0.9}
-                        stroke={SERIES_META.real.color}
-                        strokeOpacity={dotOpacity}
-                        strokeWidth={isDense ? 1.1 : 1.5}
+                        fillOpacity={rec[2] ? dotOpacity : 0.95}
+                        stroke={rec[2] ? '#0b1120' : SERIES_META.real.color}
+                        strokeOpacity={rec[2] ? 0.85 : dotOpacity}
+                        strokeWidth={isDense ? 0.9 : 1.35}
                       />
                     );
                   })}
-
-                  {/* Trend & Projection Polylines on top of raw dots */}
-                  {visibleKeys
-                    .filter((k) => k !== 'real')
-                    .map((k) => {
-                      const pts = models.series[k];
-                      if (!pts.length) return null;
-                      const meta = SERIES_META[k];
-                      return (
-                        <polyline
-                          key={k}
-                          points={toPolylinePoints(pts)}
-                          fill="none"
-                          stroke={meta.color}
-                          strokeWidth={k === 'smooth' ? 2.4 : 2.1}
-                          strokeDasharray={meta.dashed ? '6 4' : undefined}
-                          strokeLinejoin="round"
-                          strokeLinecap="round"
-                        />
-                      );
-                    })}
 
                   {/* Highlighted Active / Origin Real Dots on the very top layer */}
                   {visibleReal.map((rec) => {

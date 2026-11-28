@@ -1,5 +1,6 @@
 import React from 'react';
 import { PlusIcon as Plus } from './Icons';
+import { PWAInstallButton } from './PWAInstallButton';
 
 export type AppSection = 'overview' | 'chart' | 'history' | 'profile';
 
@@ -75,7 +76,8 @@ export const TopBar: React.FC<TopBarProps> = ({
           </button>
         </nav>
 
-        <div className="flex items-center shrink-0">
+        <div className="flex items-center gap-2 shrink-0">
+          <PWAInstallButton variant="topbar" />
           {hasData ? (
             <button
               type="button"
