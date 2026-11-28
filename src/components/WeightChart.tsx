@@ -8,6 +8,7 @@ import type {
   VerticalZoomMode,
 } from '../types/reto90';
 import {
+  DEFAULT_PROJECTION_DAYS,
   SERIES_META,
   SERIES_ORDER,
   dateToOffset,
@@ -24,8 +25,12 @@ interface WeightChartProps {
   rangeFrom: number;
   rangeTo: number;
   selectedDay: number | null;
+  projectionOriginDay: number | null;
+  projectionDays: number;
   onRangeChange: (from: number, to: number) => void;
   onSelectDay: (day: number) => void;
+  onSetProjectionOrigin: (day: number | null) => void;
+  onSetProjectionDays: (days: number) => void;
   onUpdatePreferences: (patch: Partial<PreferencesData>) => void;
 }
 
@@ -35,8 +40,12 @@ export const WeightChart: React.FC<WeightChartProps> = ({
   rangeFrom,
   rangeTo,
   selectedDay,
+  projectionOriginDay,
+  projectionDays,
   onRangeChange,
   onSelectDay,
+  onSetProjectionOrigin,
+  onSetProjectionDays,
   onUpdatePreferences,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -46,6 +55,11 @@ export const WeightChart: React.FC<WeightChartProps> = ({
   const [containerWidth, setContainerWidth] = useState<number>(640);
   const [showDisplayOpts, setShowDisplayOpts] = useState<boolean>(false);
   const [showCurveHelp, setShowCurveHelp] = useState<boolean>(false);
+  const [customDaysInput, setCustomDaysInput] = useState<string>(String(projectionDays));
+
+  useEffect(() => {
+    setCustomDaysInput(String(projectionDays));
+  }, [projectionDays]);
 
   const dragRef = useRef<{
     startDayFloat: number;
@@ -56,7 +70,6 @@ export const WeightChart: React.FC<WeightChartProps> = ({
 
   const chartPointerDownRef = useRef<boolean>(false);
 
-  // Responsive container measurement for crisp 1:1 SVG typography on mobile & desktop
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
@@ -74,6 +87,8 @@ export const WeightChart: React.FC<WeightChartProps> = ({
   const prefs = dataset.preferences ?? {};
   const showRefBand = prefs.referenceBand ?? true;
   const showUncBand = prefs.physiologyBand ?? false;
+  const showSafeChannel = prefs.safeChannel ?? true;
+  const showHealthyZone = prefs.healthyZoneBand ?? true;
   const zoomMode: VerticalZoomMode =
     prefs.verticalZoom === 'goal' ? 'ref' : prefs.verticalZoom ?? 'auto';
   const chartHeight = prefs.chartHeight ?? (containerWidth < 520 ? 340 : 460);
@@ -90,13 +105,11 @@ export const WeightChart: React.FC<WeightChartProps> = ({
     return Math.max(a, Math.min(b, selectedDay ?? fallback));
   }, [a, b, selectedDay, models.latestRecord]);
 
-  // Visible series keys that actually have points or are real
   const visibleKeys = useMemo(
     () => SERIES_ORDER.filter((k) => isVisible(k)),
     [prefs.visibleSeries]
   );
 
-  // Compute Y-axis bounds strictly from visible data in [a, b]
   const { yMin, yMax } = useMemo(() => {
     const sets = visibleKeys.map((k) => models.series[k]);
     if (showRefBand) {
@@ -104,6 +117,9 @@ export const WeightChart: React.FC<WeightChartProps> = ({
     }
     if (showUncBand && isVisible('phys')) {
       sets.push(models.hallLow, models.hallHigh);
+    }
+    if (showSafeChannel && models.safeUpper.length) {
+      sets.push(models.safeUpper, models.safeLower);
     }
 
     const values: number[] = [];
@@ -122,6 +138,13 @@ export const WeightChart: React.FC<WeightChartProps> = ({
     const refW = dataset.profile?.referenceWeightKg;
     if (zoomMode === 'ref' && typeof refW === 'number' && Number.isFinite(refW)) {
       values.push(refW);
+    }
+
+    if (zoomMode === 'healthy' && models.healthyTarget.hasHeight) {
+      if (models.healthyTarget.optimalLowKg !== null) values.push(models.healthyTarget.optimalLowKg);
+      if (models.healthyTarget.recommendedTargetKg !== null)
+        values.push(models.healthyTarget.recommendedTargetKg);
+      if (models.healthyTarget.whoMaxKg !== null) values.push(models.healthyTarget.whoMaxKg);
     }
 
     if (zoomMode === 'fixed' && models.validRecords.length) {
@@ -151,6 +174,7 @@ export const WeightChart: React.FC<WeightChartProps> = ({
     models,
     showRefBand,
     showUncBand,
+    showSafeChannel,
     a,
     b,
     zoomMode,
@@ -158,7 +182,6 @@ export const WeightChart: React.FC<WeightChartProps> = ({
     dataset.profile?.referenceWeightKg,
   ]);
 
-  // Chart layout geometry based on real containerWidth
   const isNarrow = containerWidth < 500;
   const padLeft = isNarrow ? 42 : 52;
   const padRight = isNarrow ? 12 : 18;
@@ -191,7 +214,6 @@ export const WeightChart: React.FC<WeightChartProps> = ({
     return Array.from(new Set(list));
   }, [a, b, isNarrow]);
 
-  // Mini scrubber geometry
   const miniW = containerWidth;
   const miniPadX = 12;
   const miniPlotW = Math.max(120, miniW - miniPadX * 2);
@@ -202,12 +224,16 @@ export const WeightChart: React.FC<WeightChartProps> = ({
         if (Number.isFinite(pt[1])) vals.push(pt[1]);
       }
     }
+    if (showSafeChannel) {
+      for (const pt of models.safeLower) if (Number.isFinite(pt[1])) vals.push(pt[1]);
+      for (const pt of models.safeUpper) if (Number.isFinite(pt[1])) vals.push(pt[1]);
+    }
     if (!vals.length) return { miniMin: 60, miniMax: 90 };
     return {
       miniMin: Math.min(...vals) - 0.2,
       miniMax: Math.max(...vals) + 0.2,
     };
-  }, [visibleKeys, models.series]);
+  }, [visibleKeys, models.series, models.safeLower, models.safeUpper, showSafeChannel]);
 
   const miniX = (t: number) => miniPadX + (t / end) * miniPlotW;
   const miniY = (v: number) => 60 - ((v - miniMin) / Math.max(0.1, miniMax - miniMin)) * 50;
@@ -221,6 +247,13 @@ export const WeightChart: React.FC<WeightChartProps> = ({
     const rawDay = a + ((svgX - padLeft) / plotW) * (b - a);
     const clamped = Math.max(a, Math.min(b, Math.round(rawDay)));
     onSelectDay(clamped);
+    if (projectionOriginDay !== null) {
+      // If user is in custom-origin exploration mode and clicks/drags on historical records, let them scrub live!
+      const latestDay = models.latestRecord?.[0] ?? 0;
+      if (clamped <= latestDay) {
+        onSetProjectionOrigin(clamped);
+      }
+    }
   };
 
   const getMiniDayFromClientX = (clientX: number) => {
@@ -293,19 +326,32 @@ export const WeightChart: React.FC<WeightChartProps> = ({
   };
 
   const latestDay = models.latestRecord?.[0] ?? 0;
-
+  const originDay = models.originRecord?.[0] ?? latestDay;
+  const isCustomOrigin = projectionOriginDay !== null && originDay < latestDay;
   const activeDateIso = offsetToDate(dataset.baseDate, activeDay);
+  const originDateIso = offsetToDate(dataset.baseDate, originDay);
 
   const hasReferences = models.series.old.length > 0 && models.series.plan.length > 0;
   const refWeight = dataset.profile?.referenceWeightKg;
 
-  // Determine which series are worth showing in the legend (hide empty reference curves if user doesn't have references)
   const legendKeys = useMemo(() => {
     return SERIES_ORDER.filter((k) => {
       if ((k === 'old' || k === 'plan') && !models.series[k].length) return false;
       return true;
     });
   }, [models.series]);
+
+  const applyCustomDays = (raw: string) => {
+    setCustomDaysInput(raw);
+    const n = Number(raw);
+    if (Number.isInteger(n) && n >= 7 && n <= 730) {
+      onSetProjectionDays(n);
+    }
+  };
+
+  const { healthyTarget } = models;
+  const safeValUpper = interpolateSeries(models.safeUpper, activeDay);
+  const safeValLower = interpolateSeries(models.safeLower, activeDay);
 
   return (
     <section
@@ -349,16 +395,16 @@ export const WeightChart: React.FC<WeightChartProps> = ({
           </button>
           <button
             type="button"
-            onClick={() => onRangeChange(Math.max(0, latestDay - 30), Math.min(end, latestDay + 14))}
+            onClick={() => onRangeChange(Math.max(0, latestDay - 30), Math.min(end, latestDay + projectionDays))}
             className="rounded-lg bg-[#0b1120] border border-slate-800 px-3 py-1.5 min-h-[38px] text-xs font-medium text-slate-300 hover:border-slate-600 transition-colors cursor-pointer whitespace-nowrap"
           >
-            Últimos 30d
+            Últimos 30d + Proyección
           </button>
           <button
             type="button"
-            onClick={() => onRangeChange(Math.max(0, latestDay), end)}
+            onClick={() => onRangeChange(Math.max(0, originDay), Math.min(end, originDay + projectionDays))}
             className={`rounded-lg px-3 py-1.5 min-h-[38px] text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
-              a === Math.max(0, latestDay) && b === end && a > 0
+              a === Math.max(0, originDay) && b === Math.min(end, originDay + projectionDays) && a > 0
                 ? 'bg-emerald-400/15 text-emerald-300 border border-emerald-400/40'
                 : 'bg-[#0b1120] text-slate-300 border border-slate-800 hover:border-slate-600'
             }`}
@@ -375,9 +421,84 @@ export const WeightChart: React.FC<WeightChartProps> = ({
                 : 'bg-[#0b1120] text-slate-300 border-slate-800 hover:border-slate-600'
             }`}
           >
-            <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
+            <SlidersHorizontal className="h-3.5 w-3.5" />
             <span>Ajustes</span>
           </button>
+        </div>
+      </div>
+
+      {/* Projection Origin & Horizon Control Bar */}
+      <div className="mb-4 rounded-xl border border-slate-800/90 bg-[#0b1120] p-3 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-xs font-medium text-slate-400">Origen de proyección:</span>
+          <div className="inline-flex items-center gap-1 rounded-lg bg-[#121b2b] p-0.5 border border-slate-800">
+            <button
+              type="button"
+              onClick={() => onSetProjectionOrigin(null)}
+              className={`rounded-md px-2.5 py-1.5 min-h-[34px] text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                projectionOriginDay === null
+                  ? 'bg-emerald-400 text-slate-950 font-semibold'
+                  : 'text-slate-300 hover:text-white'
+              }`}
+            >
+              Último ({formatShortDate(offsetToDate(dataset.baseDate, latestDay))})
+            </button>
+            <button
+              type="button"
+              onClick={() => onSetProjectionOrigin(Math.min(latestDay, activeDay))}
+              className={`rounded-md px-2.5 py-1.5 min-h-[34px] text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                projectionOriginDay !== null
+                  ? 'bg-emerald-400 text-slate-950 font-semibold'
+                  : 'text-slate-300 hover:text-white'
+              }`}
+            >
+              {projectionOriginDay !== null
+                ? `Desde ${formatShortDate(originDateIso)}`
+                : `Desde cursor (${formatShortDate(offsetToDate(dataset.baseDate, Math.min(latestDay, activeDay)))})`}
+            </button>
+          </div>
+          {isCustomOrigin && (
+            <span className="text-[11px] text-emerald-300">
+              Toca cualquier punto pasado para mover el origen y comparar con lo ocurrido
+            </span>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="text-xs font-medium text-slate-400 mr-1">Días a proyectar:</span>
+          {[30, 60, 90, 180, 365].map((d) => (
+            <button
+              key={d}
+              type="button"
+              onClick={() => onSetProjectionDays(d)}
+              className={`rounded-lg px-2.5 py-1 min-h-[34px] text-xs font-mono-tabular transition-colors cursor-pointer ${
+                projectionDays === d
+                  ? 'bg-sky-400/20 text-sky-300 border border-sky-400/50 font-semibold'
+                  : 'bg-[#121b2b] text-slate-300 border border-slate-800 hover:border-slate-600'
+              }`}
+            >
+              {d}d
+            </button>
+          ))}
+          <input
+            type="number"
+            min={7}
+            max={730}
+            aria-label="Días personalizados a proyectar"
+            value={customDaysInput}
+            onChange={(e) => applyCustomDays(e.target.value)}
+            onBlur={() => {
+              const n = Number(customDaysInput);
+              if (!Number.isFinite(n) || n < 7) {
+                setCustomDaysInput(String(DEFAULT_PROJECTION_DAYS));
+                onSetProjectionDays(DEFAULT_PROJECTION_DAYS);
+              } else if (n > 730) {
+                setCustomDaysInput('730');
+                onSetProjectionDays(730);
+              }
+            }}
+            className="w-16 min-h-[34px] rounded-lg border border-slate-700 bg-[#121b2b] px-2 py-1 text-xs font-mono-tabular text-slate-100 text-center focus:border-sky-400 focus:outline-none"
+          />
         </div>
       </div>
 
@@ -435,6 +556,7 @@ export const WeightChart: React.FC<WeightChartProps> = ({
               className="w-full min-h-[40px] rounded-lg border border-slate-700 bg-[#121b2b] px-2.5 py-1.5 text-xs text-slate-100"
             >
               <option value="auto">Automática</option>
+              <option value="healthy">Incluir punto saludable</option>
               <option value="ref">Incluir referencia</option>
               <option value="fixed">Fija (histórico)</option>
             </select>
@@ -554,6 +676,90 @@ export const WeightChart: React.FC<WeightChartProps> = ({
           })}
 
           <g clipPath="url(#reto90-plot-clip)">
+            {/* Scientific Healthy Target Zone Band */}
+            {showHealthyZone &&
+              healthyTarget.hasHeight &&
+              healthyTarget.optimalLowKg !== null &&
+              healthyTarget.optimalHighKg !== null && (
+                <g>
+                  <rect
+                    x={padLeft}
+                    y={yPos(healthyTarget.optimalHighKg)}
+                    width={plotW}
+                    height={Math.max(
+                      2,
+                      yPos(healthyTarget.optimalLowKg) - yPos(healthyTarget.optimalHighKg)
+                    )}
+                    fill="#34d399"
+                    opacity={0.09}
+                  />
+                  {healthyTarget.whoMaxKg !== null && (
+                    <line
+                      x1={padLeft}
+                      x2={padLeft + plotW}
+                      y1={yPos(healthyTarget.whoMaxKg)}
+                      y2={yPos(healthyTarget.whoMaxKg)}
+                      stroke="#34d399"
+                      strokeOpacity={0.35}
+                      strokeWidth={1}
+                      strokeDasharray="3 5"
+                    />
+                  )}
+                  {healthyTarget.recommendedTargetKg !== null && (
+                    <g>
+                      <line
+                        x1={padLeft}
+                        x2={padLeft + plotW}
+                        y1={yPos(healthyTarget.recommendedTargetKg)}
+                        y2={yPos(healthyTarget.recommendedTargetKg)}
+                        stroke="#34d399"
+                        strokeOpacity={0.7}
+                        strokeWidth={1.25}
+                        strokeDasharray="6 4"
+                      />
+                      <text
+                        x={padLeft + 8}
+                        y={yPos(healthyTarget.recommendedTargetKg) - 5}
+                        fill="#6ee7b7"
+                        fontSize={10.5}
+                        className="font-mono-tabular"
+                      >
+                        Punto óptimo ~{formatKg(healthyTarget.recommendedTargetKg)} kg
+                      </text>
+                    </g>
+                  )}
+                </g>
+              )}
+
+            {/* Safe Weight-Loss Channel Shadow (-0.35% to -1.0% per week) */}
+            {showSafeChannel && models.safeUpper.length > 1 && models.safeLower.length > 1 && (
+              <g>
+                <polygon
+                  points={`${toPolylinePoints(models.safeUpper)} ${toPolylinePoints(
+                    models.safeLower.slice().reverse()
+                  )}`}
+                  fill="#14b8a6"
+                  opacity={0.14}
+                />
+                <polyline
+                  points={toPolylinePoints(models.safeUpper)}
+                  fill="none"
+                  stroke="#2dd4bf"
+                  strokeOpacity={0.45}
+                  strokeWidth={1.2}
+                  strokeDasharray="4 4"
+                />
+                <polyline
+                  points={toPolylinePoints(models.safeLower)}
+                  fill="none"
+                  stroke="#2dd4bf"
+                  strokeOpacity={0.45}
+                  strokeWidth={1.2}
+                  strokeDasharray="4 4"
+                />
+              </g>
+            )}
+
             {/* Reference Band Polygon */}
             {showRefBand && hasReferences && (
               <polygon
@@ -615,18 +821,44 @@ export const WeightChart: React.FC<WeightChartProps> = ({
                 const cx = xPos(rec[0]);
                 const cy = yPos(rec[1]);
                 const isSelected = rec[0] === activeDay;
+                const isOrigin = isCustomOrigin && rec[0] === originDay;
                 return (
-                  <circle
-                    key={rec[0]}
-                    cx={cx}
-                    cy={cy}
-                    r={isSelected ? 5.5 : 3.5}
-                    fill={rec[2] ? SERIES_META.real.color : '#0b1120'}
-                    stroke={isSelected ? '#ffffff' : SERIES_META.real.color}
-                    strokeWidth={isSelected ? 2 : 1.75}
-                  />
+                  <g key={rec[0]}>
+                    {isOrigin && (
+                      <circle
+                        cx={cx}
+                        cy={cy}
+                        r={9}
+                        fill="none"
+                        stroke="#2dd4bf"
+                        strokeWidth={2}
+                      />
+                    )}
+                    <circle
+                      cx={cx}
+                      cy={cy}
+                      r={isSelected ? 5.5 : 3.5}
+                      fill={rec[2] ? SERIES_META.real.color : '#0b1120'}
+                      stroke={isSelected ? '#ffffff' : SERIES_META.real.color}
+                      strokeWidth={isSelected ? 2 : 1.75}
+                    />
+                  </g>
                 );
               })}
+
+            {/* Projection Origin Vertical Guide when projecting from past */}
+            {isCustomOrigin && (
+              <line
+                x1={xPos(originDay)}
+                x2={xPos(originDay)}
+                y1={padTop}
+                y2={padTop + plotH}
+                stroke="#2dd4bf"
+                strokeOpacity={0.65}
+                strokeWidth={1.5}
+                strokeDasharray="4 3"
+              />
+            )}
 
             {/* Active Day Crosshair */}
             <line
@@ -663,6 +895,19 @@ export const WeightChart: React.FC<WeightChartProps> = ({
               fill="#0b1120"
               stroke="#1e293b"
             />
+            {showSafeChannel && models.safeUpper.length > 1 && models.safeLower.length > 1 && (
+              <polygon
+                points={`${models.safeUpper
+                  .map((pt) => `${miniX(pt[0]).toFixed(1)},${miniY(pt[1]).toFixed(1)}`)
+                  .join(' ')} ${models.safeLower
+                  .slice()
+                  .reverse()
+                  .map((pt) => `${miniX(pt[0]).toFixed(1)},${miniY(pt[1]).toFixed(1)}`)
+                  .join(' ')}`}
+                fill="#14b8a6"
+                opacity={0.18}
+              />
+            )}
             {visibleKeys.map((k) => {
               const pts = models.series[k];
               if (!pts.length) return null;
@@ -679,7 +924,6 @@ export const WeightChart: React.FC<WeightChartProps> = ({
                 />
               );
             })}
-            {/* Active window selection */}
             <rect
               x={miniX(a)}
               y={6}
@@ -691,7 +935,6 @@ export const WeightChart: React.FC<WeightChartProps> = ({
               strokeOpacity={0.65}
               strokeWidth={1.25}
             />
-            {/* Left & Right Drag Handles */}
             {[a, b].map((edge, idx) => (
               <g key={idx}>
                 <rect
@@ -757,40 +1000,64 @@ export const WeightChart: React.FC<WeightChartProps> = ({
             onClick={() => setShowCurveHelp((v) => !v)}
             className="inline-flex items-center gap-1 text-xs text-slate-400 hover:text-slate-200 py-1 px-2 cursor-pointer"
           >
-            <HelpCircle className="h-3.5 w-3.5" aria-hidden="true" />
+            <HelpCircle className="h-3.5 w-3.5" />
             <span>¿Qué es cada curva?</span>
           </button>
         </div>
 
-        {(hasReferences || models.energy.ready) && (
-          <div className="flex flex-wrap items-center gap-4 text-xs text-slate-300">
-            {hasReferences && (
-              <label className="inline-flex items-center gap-2 cursor-pointer min-h-[36px]">
-                <input
-                  type="checkbox"
-                  checked={showRefBand}
-                  onChange={(e) => onUpdatePreferences({ referenceBand: e.target.checked })}
-                  className="h-4 w-4 rounded accent-pink-400 cursor-pointer"
-                />
-                <span>Mostrar franja original</span>
-              </label>
-            )}
-            {models.energy.ready && (
-              <label className="inline-flex items-center gap-2 cursor-pointer min-h-[36px]">
-                <input
-                  type="checkbox"
-                  checked={showUncBand}
-                  onChange={(e) => onUpdatePreferences({ physiologyBand: e.target.checked })}
-                  className="h-4 w-4 rounded accent-sky-400 cursor-pointer"
-                />
-                <span>Mostrar banda de sensibilidad Hall</span>
-              </label>
-            )}
-          </div>
-        )}
+        <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs text-slate-300">
+          <label className="inline-flex items-center gap-2 cursor-pointer min-h-[36px]">
+            <input
+              type="checkbox"
+              checked={showSafeChannel}
+              onChange={(e) => onUpdatePreferences({ safeChannel: e.target.checked })}
+              className="h-4 w-4 rounded accent-teal-400 cursor-pointer"
+            />
+            <span>Canal seguro (-0,35% a -1,0%/sem)</span>
+          </label>
+          {healthyTarget.hasHeight && (
+            <label className="inline-flex items-center gap-2 cursor-pointer min-h-[36px]">
+              <input
+                type="checkbox"
+                checked={showHealthyZone}
+                onChange={(e) => onUpdatePreferences({ healthyZoneBand: e.target.checked })}
+                className="h-4 w-4 rounded accent-emerald-400 cursor-pointer"
+              />
+              <span>Zona saludable científica</span>
+            </label>
+          )}
+          {hasReferences && (
+            <label className="inline-flex items-center gap-2 cursor-pointer min-h-[36px]">
+              <input
+                type="checkbox"
+                checked={showRefBand}
+                onChange={(e) => onUpdatePreferences({ referenceBand: e.target.checked })}
+                className="h-4 w-4 rounded accent-pink-400 cursor-pointer"
+              />
+              <span>Franja original</span>
+            </label>
+          )}
+          {models.energy.ready && (
+            <label className="inline-flex items-center gap-2 cursor-pointer min-h-[36px]">
+              <input
+                type="checkbox"
+                checked={showUncBand}
+                onChange={(e) => onUpdatePreferences({ physiologyBand: e.target.checked })}
+                className="h-4 w-4 rounded accent-sky-400 cursor-pointer"
+              />
+              <span>Sensibilidad Hall</span>
+            </label>
+          )}
+        </div>
 
         {showCurveHelp && (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 rounded-xl border border-slate-800 bg-[#0b1120] p-3 text-xs">
+            <div className="space-y-0.5">
+              <div className="font-semibold text-teal-300">Canal seguro</div>
+              <p className="text-slate-400 leading-relaxed">
+                Franja recomendada de pérdida (-0,35% a -1,0% semanal del peso corporal) para perder grasa sin estancarse ni comprometer masa muscular.
+              </p>
+            </div>
             {legendKeys.map((k) => (
               <div key={k} className="space-y-0.5">
                 <div className="font-semibold" style={{ color: SERIES_META[k].color }}>
@@ -805,16 +1072,40 @@ export const WeightChart: React.FC<WeightChartProps> = ({
 
       {/* Selected Day Inspection Panel */}
       <div className="mt-4 pt-4 border-t border-slate-800/80">
-        <div className="flex flex-wrap items-baseline justify-between gap-2 mb-2.5">
-          <div className="text-xs font-semibold uppercase tracking-wider text-slate-400">
-            Detalle del día seleccionado
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
+          <div>
+            <span className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+              Detalle del día seleccionado
+            </span>
+            <span className="ml-2 text-xs font-mono-tabular text-slate-200">
+              {formatShortDate(activeDateIso)} ({activeDateIso}) · Día {activeDay}
+            </span>
           </div>
-          <div className="text-xs font-mono-tabular text-slate-200">
-            {formatShortDate(activeDateIso)} ({activeDateIso}) · Día {activeDay}
-          </div>
+
+          {activeDay <= latestDay && activeDay !== originDay && (
+            <button
+              type="button"
+              onClick={() => onSetProjectionOrigin(activeDay)}
+              className="rounded-lg border border-teal-400/50 bg-teal-400/10 px-3 py-1 min-h-[32px] text-xs font-semibold text-teal-300 hover:bg-teal-400/20 transition-colors cursor-pointer whitespace-nowrap"
+            >
+              Proyectar desde este día
+            </button>
+          )}
         </div>
 
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2">
+          {showSafeChannel && safeValUpper !== null && safeValLower !== null && (
+            <div className="rounded-xl border border-teal-500/30 bg-[#0b1120] p-2.5 text-xs">
+              <div className="font-semibold text-teal-300 truncate">Canal seguro</div>
+              <div className="mt-1 text-sm font-semibold text-slate-100 font-mono-tabular">
+                {formatKg(safeValLower)} – {formatKg(safeValUpper)} kg
+              </div>
+              <div className="mt-0.5 text-[11px] text-slate-400">
+                -1,0% a -0,35% / sem
+              </div>
+            </div>
+          )}
+
           {visibleKeys.map((k) => {
             const s = models.series[k];
             const valAtDay =

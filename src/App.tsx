@@ -14,6 +14,7 @@ import type {
   Reto90Dataset,
 } from './types/reto90';
 import {
+  DEFAULT_PROJECTION_DAYS,
   STORAGE_KEY,
   adaptiveValue,
   computeAllModels,
@@ -27,6 +28,7 @@ import { OnboardingPanel } from './components/OnboardingPanel';
 import { HeroMetrics } from './components/HeroMetrics';
 import { QuickLogForm } from './components/QuickLogForm';
 import { WeightChart } from './components/WeightChart';
+import { HealthyJourneyCard } from './components/HealthyJourneyCard';
 
 const HistoryTable = lazy(() =>
   import('./components/HistoryTable').then((m) => ({ default: m.HistoryTable }))
@@ -59,6 +61,7 @@ export default function App() {
   const [rangeFrom, setRangeFrom] = useState<number>(0);
   const [rangeTo, setRangeTo] = useState<number>(initialMax);
   const [selectedDay, setSelectedDay] = useState<number | null>(null);
+  const [projectionOriginDay, setProjectionOriginDay] = useState<number | null>(null);
 
   const [mobileTab, setMobileTab] = useState<AppSection>('overview');
   const [editingOffset, setEditingOffset] = useState<number | null>(null);
@@ -89,13 +92,25 @@ export default function App() {
     }
   }, [dataset]);
 
-  const models = useMemo(() => (dataset ? computeAllModels(dataset) : null), [dataset]);
+  const projectionDays = dataset?.preferences?.projectionDays ?? DEFAULT_PROJECTION_DAYS;
+
+  const models = useMemo(
+    () =>
+      dataset
+        ? computeAllModels(dataset, {
+            originDay: projectionOriginDay,
+            projectionDays,
+          })
+        : null,
+    [dataset, projectionOriginDay, projectionDays]
+  );
 
   const resetViewportRange = useCallback((nextData: Reto90Dataset) => {
     const max = computeMaxDay(nextData);
     setRangeFrom(0);
     setRangeTo(max);
     setSelectedDay(null);
+    setProjectionOriginDay(null);
   }, []);
 
   const handleLoadDataset = useCallback(
@@ -308,10 +323,10 @@ export default function App() {
               />
             </div>
 
-            {/* Interactive Chart (Visible on Desktop OR Mobile 'chart' or 'overview' tab for immediate visual insight) */}
+            {/* Interactive Chart & Healthy Journey (Visible on Desktop OR Mobile 'chart' or 'overview' tab) */}
             <div
               ref={chartRef}
-              className={`scroll-mt-16 ${
+              className={`space-y-6 scroll-mt-16 ${
                 mobileTab === 'chart' || mobileTab === 'overview' ? 'block' : 'hidden md:block'
               }`}
             >
@@ -321,12 +336,58 @@ export default function App() {
                 rangeFrom={rangeFrom}
                 rangeTo={rangeTo}
                 selectedDay={selectedDay}
+                projectionOriginDay={projectionOriginDay}
+                projectionDays={projectionDays}
                 onRangeChange={(a, b) => {
                   setRangeFrom(a);
                   setRangeTo(b);
                 }}
                 onSelectDay={setSelectedDay}
+                onSetProjectionOrigin={(day) => {
+                  setProjectionOriginDay(day);
+                  if (day !== null) {
+                    setSelectedDay(day);
+                    const nextMax = computeMaxDay(dataset, projectionDays, day);
+                    setRangeTo((prev) => Math.max(prev, Math.min(nextMax, day + projectionDays)));
+                  }
+                }}
+                onSetProjectionDays={(days) => {
+                  const clamped = Math.max(7, Math.min(730, Math.round(days)));
+                  handleUpdatePreferences({ projectionDays: clamped });
+                  const nextMax = computeMaxDay(dataset, clamped, projectionOriginDay);
+                  const anchor = models.originRecord?.[0] ?? 0;
+                  const latest = models.latestRecord?.[0] ?? 0;
+                  setRangeTo(Math.min(nextMax, Math.max(anchor + clamped, latest + clamped)));
+                }}
                 onUpdatePreferences={handleUpdatePreferences}
+              />
+
+              <HealthyJourneyCard
+                baseDate={dataset.baseDate}
+                profile={dataset.profile}
+                models={models}
+                onUpdateProfile={handleUpdateProfile}
+                onZoomToHealthy={() => {
+                  const suggestedDays = Math.max(
+                    projectionDays,
+                    Math.min(
+                      365,
+                      models.healthyTarget.daysToOptimalTarget
+                        ? models.healthyTarget.daysToOptimalTarget + 14
+                        : 180
+                    )
+                  );
+                  handleUpdatePreferences({
+                    verticalZoom: 'healthy',
+                    healthyZoneBand: true,
+                    safeChannel: true,
+                    projectionDays: suggestedDays,
+                  });
+                  const nextMax = computeMaxDay(dataset, suggestedDays, projectionOriginDay);
+                  setRangeFrom(0);
+                  setRangeTo(nextMax);
+                  chartRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                }}
               />
             </div>
 

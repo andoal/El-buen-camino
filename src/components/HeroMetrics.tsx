@@ -13,13 +13,43 @@ export const HeroMetrics: React.FC<HeroMetricsProps> = ({
   models,
   referenceWeightKg,
 }) => {
-  const { latestRecord, initialLossText, weeklyRateKg, bandPosition, validRecords } = models;
+  const {
+    latestRecord,
+    initialLossText,
+    weeklyRateKg,
+    weeklyRatePct,
+    adherenceStatus,
+    healthyTarget,
+    bandPosition,
+    validRecords,
+  } = models;
 
   const latestIso = latestRecord ? offsetToDate(baseDate, latestRecord[0]) : null;
-  const distToRef =
-    latestRecord && typeof referenceWeightKg === 'number' && Number.isFinite(referenceWeightKg)
-      ? latestRecord[1] - referenceWeightKg
+  const targetWeight =
+    typeof referenceWeightKg === 'number' && Number.isFinite(referenceWeightKg)
+      ? referenceWeightKg
+      : healthyTarget.recommendedTargetKg;
+
+  const distToTarget =
+    latestRecord && targetWeight !== null ? latestRecord[1] - targetWeight : null;
+
+  const rateStatusLabel =
+    adherenceStatus === 'optimal'
+      ? 'En canal seguro'
+      : adherenceStatus === 'too-fast'
+      ? 'Ritmo intenso (>1%/sem)'
+      : adherenceStatus === 'plateau'
+      ? 'Ritmo lento / meseta'
+      : adherenceStatus === 'gaining'
+      ? 'Tendencia al alza'
       : null;
+
+  const rateStatusColor =
+    adherenceStatus === 'optimal'
+      ? 'text-emerald-400'
+      : adherenceStatus === 'too-fast' || adherenceStatus === 'gaining'
+      ? 'text-amber-300'
+      : 'text-sky-300';
 
   const bandStatusLabel =
     bandPosition?.status === 'below'
@@ -36,7 +66,10 @@ export const HeroMetrics: React.FC<HeroMetricsProps> = ({
       : 'text-sky-400';
 
   return (
-    <section aria-label="Resumen principal" className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+    <section
+      aria-label="Resumen principal"
+      className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4"
+    >
       <div className="rounded-2xl border border-slate-800 bg-[#121b2b] p-4 sm:p-5 flex flex-col justify-between">
         <div className="text-xs font-medium text-slate-400">Último registro válido</div>
         <div className="mt-2 flex items-baseline gap-2">
@@ -65,7 +98,14 @@ export const HeroMetrics: React.FC<HeroMetricsProps> = ({
       </div>
 
       <div className="rounded-2xl border border-slate-800 bg-[#121b2b] p-4 sm:p-5 flex flex-col justify-between">
-        <div className="text-xs font-medium text-slate-400">Ritmo reciente (28 días)</div>
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-xs font-medium text-slate-400">Ritmo reciente (28d)</span>
+          {rateStatusLabel && (
+            <span className={`text-[11px] font-semibold ${rateStatusColor}`}>
+              {rateStatusLabel}
+            </span>
+          )}
+        </div>
         <div className="mt-2 flex items-baseline gap-2">
           <span
             className={`text-2xl sm:text-3xl font-bold tracking-tight font-mono-tabular ${
@@ -78,7 +118,12 @@ export const HeroMetrics: React.FC<HeroMetricsProps> = ({
           >
             {weeklyRateKg !== null ? formatSignedKg(weeklyRateKg) : '—'}
           </span>
-          {weeklyRateKg !== null && <span className="text-xs font-medium text-slate-400">kg/sem</span>}
+          {weeklyRateKg !== null && (
+            <span className="text-xs font-medium text-slate-400">
+              kg/sem
+              {weeklyRatePct !== null ? ` (${weeklyRatePct.toFixed(2)}%)` : ''}
+            </span>
+          )}
         </div>
         <div className="mt-2 text-xs text-slate-400">
           {initialLossText ?? `${validRecords.length} registros válidos`}
@@ -86,40 +131,58 @@ export const HeroMetrics: React.FC<HeroMetricsProps> = ({
       </div>
 
       <div className="rounded-2xl border border-slate-800 bg-[#121b2b] p-4 sm:p-5 flex flex-col justify-between">
-        <div className="text-xs font-medium text-slate-400">Referencia objetivo</div>
+        <div className="text-xs font-medium text-slate-400">
+          {typeof referenceWeightKg === 'number' && Number.isFinite(referenceWeightKg)
+            ? 'Referencia objetivo'
+            : 'Punto saludable estimado'}
+        </div>
         <div className="mt-2 flex items-baseline gap-2">
           <span className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-100 font-mono-tabular">
-            {typeof referenceWeightKg === 'number' && Number.isFinite(referenceWeightKg)
-              ? formatKg(referenceWeightKg)
-              : '—'}
+            {targetWeight !== null ? formatKg(targetWeight) : '—'}
           </span>
-          {typeof referenceWeightKg === 'number' && Number.isFinite(referenceWeightKg) && (
-            <span className="text-xs font-medium text-slate-400">kg</span>
+          {targetWeight !== null && <span className="text-xs font-medium text-slate-400">kg</span>}
+          {healthyTarget.bmiCurrent !== null && (
+            <span className="ml-auto text-xs font-mono-tabular text-slate-400">
+              IMC {healthyTarget.bmiCurrent.toFixed(1)}
+            </span>
           )}
         </div>
         <div className="mt-2 text-xs text-slate-400">
-          {distToRef !== null
-            ? distToRef > 0
-              ? `A ${formatKg(distToRef)} kg del objetivo`
-              : `${formatKg(Math.abs(distToRef))} kg por debajo`
-            : 'Configura tu peso de referencia en Perfil'}
+          {distToTarget !== null
+            ? distToTarget > 0
+              ? `A ${formatKg(distToTarget)} kg del objetivo`
+              : `${formatKg(Math.abs(distToTarget))} kg por debajo`
+            : 'Añade tu altura en la guía inferior'}
         </div>
       </div>
 
       <div className="rounded-2xl border border-slate-800 bg-[#121b2b] p-4 sm:p-5 flex flex-col justify-between">
-        <div className="text-xs font-medium text-slate-400">Posición en franja</div>
+        <div className="text-xs font-medium text-slate-400">
+          {bandPosition ? 'Posición en franja' : 'Equilibrio Hall actual'}
+        </div>
         <div className="mt-2 flex items-baseline gap-2">
-          <span
-            className={`text-lg sm:text-xl font-semibold tracking-tight ${
-              bandPosition ? bandStatusColor : 'text-slate-400'
-            }`}
-          >
-            {bandPosition ? bandStatusLabel : 'Sin franja'}
-          </span>
+          {bandPosition ? (
+            <span className={`text-lg sm:text-xl font-semibold tracking-tight ${bandStatusColor}`}>
+              {bandStatusLabel}
+            </span>
+          ) : (
+            <span className="text-2xl sm:text-3xl font-bold tracking-tight text-purple-300 font-mono-tabular">
+              {healthyTarget.adaptiveEquilibriumKg !== null
+                ? `~${formatKg(healthyTarget.adaptiveEquilibriumKg)}`
+                : '—'}
+            </span>
+          )}
+          {!bandPosition && healthyTarget.adaptiveEquilibriumKg !== null && (
+            <span className="text-xs font-medium text-slate-400">kg</span>
+          )}
         </div>
         <div className="mt-2 text-xs text-slate-400 font-mono-tabular">
           {bandPosition
             ? `${formatKg(bandPosition.low)} – ${formatKg(bandPosition.high)} kg`
+            : healthyTarget.daysToHealthyThreshold !== null
+            ? healthyTarget.daysToHealthyThreshold === 0
+              ? 'Ya en rango normopeso (IMC < 25)'
+              : `Normopeso (IMC 24.9) en ~${healthyTarget.daysToHealthyThreshold}d`
             : `${validRecords.length} mediciones válidas`}
         </div>
       </div>

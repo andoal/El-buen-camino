@@ -1,6 +1,8 @@
 import type {
   ComputedModels,
+  HealthyTargetInfo,
   Point2D,
+  RateAdherenceStatus,
   Reto90Dataset,
   SeriesKey,
   SeriesMeta,
@@ -9,6 +11,7 @@ import type {
 
 export const STORAGE_KEY = 'reto90-v9';
 export const DAY_MS = 86_400_000;
+export const DEFAULT_PROJECTION_DAYS = 60;
 
 export const SERIES_META: Record<SeriesKey, SeriesMeta> = {
   real: {
@@ -170,7 +173,6 @@ export function interpolateSeries(series: Point2D[], t: number): number | null {
   if (!series.length || t < series[0][0] || t > series[series.length - 1][0]) {
     return null;
   }
-  // Binary search for O(log N) lookup
   let lo = 0;
   let hi = series.length - 1;
   while (lo <= hi) {
@@ -212,17 +214,161 @@ export function adaptiveValue(records: WeightRecord[], targetDay: number): numbe
   return w + ((s * 365) / Math.LN2) * (-Math.expm1((-Math.LN2 * (targetDay - t)) / 365));
 }
 
-export function computeMaxDay(dataset: Reto90Dataset): number {
-  const recordMax = dataset.records.length
-    ? Math.max(...dataset.records.map((r) => r[0] + 30))
-    : 0;
+export function computeMaxDay(
+  dataset: Reto90Dataset,
+  projectionDaysOverride?: number,
+  originDayOverride?: number | null
+): number {
+  const projDays = Math.max(
+    7,
+    Math.min(730, projectionDaysOverride ?? dataset.preferences?.projectionDays ?? DEFAULT_PROJECTION_DAYS)
+  );
+  const validDays = dataset.records.filter((r) => r[3]).map((r) => r[0]);
+  const latestDay = validDays.length ? Math.max(...validDays) : 0;
+  const effectiveOrigin =
+    originDayOverride != null && validDays.length
+      ? Math.min(latestDay, Math.max(validDays[0], originDayOverride))
+      : latestDay;
+
   const stepDays = dataset.references?.stepDays || 1;
   const prevLen = dataset.references?.previous?.length ?? 0;
   const refMax = prevLen > 1 ? (prevLen - 1) * stepDays : 0;
-  return Math.max(114, recordMax, refMax);
+
+  return Math.max(114, latestDay + projDays, effectiveOrigin + projDays, refMax);
 }
 
-export function computeAllModels(dataset: Reto90Dataset): ComputedModels {
+function computeHealthyTarget(
+  dataset: Reto90Dataset,
+  originRecord: WeightRecord | null,
+  latestRecord: WeightRecord | null,
+  adaptiveSlope: number | null
+): HealthyTargetInfo {
+  const p = dataset.profile ?? {};
+  const heightM =
+    typeof p.heightCm === 'number' && Number.isFinite(p.heightCm) && p.heightCm >= 110 && p.heightCm <= 240
+      ? p.heightCm / 100
+      : null;
+  const refWeight = latestRecord?.[1] ?? originRecord?.[1] ?? null;
+
+  if (!heightM) {
+    return {
+      hasHeight: false,
+      bmiCurrent: null,
+      whoMinKg: null,
+      whoMaxKg: null,
+      optimalLowKg: null,
+      optimalHighKg: null,
+      optimalCenterKg: null,
+      leanMassTargetKg: null,
+      recommendedTargetKg:
+        typeof p.referenceWeightKg === 'number' && Number.isFinite(p.referenceWeightKg)
+          ? p.referenceWeightKg
+          : null,
+      methodLabel: 'Introduce tu altura para calcular tu zona saludable científica',
+      adaptiveEquilibriumKg: null,
+      daysToHealthyThreshold: null,
+      daysToOptimalTarget: null,
+      safeDaysToTargetMin: null,
+      safeDaysToTargetMax: null,
+    };
+  }
+
+  const h2 = heightM * heightM;
+  const whoMinKg = 18.5 * h2;
+  const whoMaxKg = 24.9 * h2;
+  const optimalLowKg = 21.5 * h2;
+  const optimalHighKg = 23.5 * h2;
+  let optimalCenterKg = 22.5 * h2;
+  let methodLabel = 'Zona metabólica óptima IMC 21.5–23.5 (OMS / Lancet 2018)';
+
+  // If physiological sex is set, blend gently with Robinson/Devine ideal weight formulas
+  if (p.sex === 'male' || p.sex === 'female') {
+    const inchesOver5Ft = Math.max(0, (heightM * 100 - 152.4) / 2.54);
+    const devine = (p.sex === 'male' ? 50 : 45.5) + 2.3 * inchesOver5Ft;
+    const robinson = (p.sex === 'male' ? 52 : 49) + (p.sex === 'male' ? 1.9 : 1.7) * inchesOver5Ft;
+    optimalCenterKg = (optimalCenterKg + devine + robinson) / 3;
+    methodLabel = 'IMC óptimo 21.5–23.5 + fórmulas antropométricas (Devine/Robinson)';
+  }
+
+  let leanMassTargetKg: number | null = null;
+  const bf = p.bodyFatPercent;
+  if (
+    refWeight !== null &&
+    typeof bf === 'number' &&
+    Number.isFinite(bf) &&
+    bf >= 5 &&
+    bf <= 60
+  ) {
+    const ffm = refWeight * (1 - bf / 100);
+    const targetBf = p.sex === 'male' ? 0.16 : p.sex === 'female' ? 0.24 : 0.20;
+    const rawFfmTarget = ffm / (1 - targetBf);
+    leanMassTargetKg = Math.max(whoMinKg, Math.min(26 * h2, rawFfmTarget));
+    methodLabel = 'Composición corporal (masa magra + % grasa saludable) y zona IMC';
+  }
+
+  const recommendedTargetKg = leanMassTargetKg ?? optimalCenterKg;
+  const bmiCurrent = refWeight !== null ? refWeight / h2 : null;
+
+  const originW = originRecord?.[1] ?? refWeight;
+  let adaptiveEquilibriumKg: number | null = null;
+  if (originW !== null && adaptiveSlope !== null && adaptiveSlope < -0.001) {
+    const eq = originW + (adaptiveSlope * 365) / Math.LN2;
+    if (eq >= 35 && eq < originW) {
+      adaptiveEquilibriumKg = eq;
+    }
+  }
+
+  // Compute crossing days from originRecord
+  const solveHallDays = (targetKg: number): number | null => {
+    if (originW === null || adaptiveSlope === null || adaptiveSlope >= -0.0005) return null;
+    if (originW <= targetKg) return 0;
+    const maxDelta = (-adaptiveSlope * 365) / Math.LN2;
+    const neededDrop = originW - targetKg;
+    if (neededDrop >= maxDelta * 0.98) return null; // Asymptote doesn't reach targetKg
+    const ratio = 1 - neededDrop / maxDelta;
+    if (ratio <= 0) return null;
+    const days = (-365 / Math.LN2) * Math.log(ratio);
+    return days > 0 && days <= 730 ? Math.round(days) : null;
+  };
+
+  const solveSafeDays = (targetKg: number, weeklyFraction: number): number | null => {
+    if (originW === null) return null;
+    if (originW <= targetKg) return 0;
+    const floor = whoMinKg;
+    if (originW <= floor + 0.5) return null;
+    const e0 = originW - floor;
+    const k = ((weeklyFraction * originW) / 7) / e0;
+    if (targetKg <= floor) return null;
+    const days = -Math.log((targetKg - floor) / e0) / k;
+    return Number.isFinite(days) && days > 0 && days <= 730 ? Math.round(days) : null;
+  };
+
+  return {
+    hasHeight: true,
+    bmiCurrent,
+    whoMinKg,
+    whoMaxKg,
+    optimalLowKg,
+    optimalHighKg,
+    optimalCenterKg,
+    leanMassTargetKg,
+    recommendedTargetKg,
+    methodLabel,
+    adaptiveEquilibriumKg,
+    daysToHealthyThreshold: solveHallDays(whoMaxKg),
+    daysToOptimalTarget: solveHallDays(recommendedTargetKg),
+    safeDaysToTargetMin: solveSafeDays(recommendedTargetKg, 0.01),
+    safeDaysToTargetMax: solveSafeDays(recommendedTargetKg, 0.0035),
+  };
+}
+
+export function computeAllModels(
+  dataset: Reto90Dataset,
+  options?: {
+    originDay?: number | null;
+    projectionDays?: number;
+  }
+): ComputedModels {
   const validRecords = dataset.records
     .filter((r) => r[3])
     .slice()
@@ -232,7 +378,11 @@ export function computeAllModels(dataset: Reto90Dataset): ComputedModels {
   const q = dataset.assumptions ?? {};
   const refs = dataset.references ?? {};
   const step = refs.stepDays || 1;
-  const maxDay = computeMaxDay(dataset);
+  const projDays = Math.max(
+    7,
+    Math.min(730, options?.projectionDays ?? dataset.preferences?.projectionDays ?? DEFAULT_PROJECTION_DAYS)
+  );
+  const maxDay = computeMaxDay(dataset, projDays, options?.originDay);
 
   const oldSeries: Point2D[] = (refs.previous ?? []).map((w, i) => [i * step, w]);
   const planSeries: Point2D[] = (refs.newPlan ?? []).map((w, i) => [i * step, w]);
@@ -245,6 +395,8 @@ export function computeAllModels(dataset: Reto90Dataset): ComputedModels {
   const hybrid: Point2D[] = [];
   const hallLow: Point2D[] = [];
   const hallHigh: Point2D[] = [];
+  const safeUpper: Point2D[] = [];
+  const safeLower: Point2D[] = [];
 
   let energy = {
     ready: false,
@@ -258,53 +410,97 @@ export function computeAllModels(dataset: Reto90Dataset): ComputedModels {
     testCount: 0,
   };
   let weeklyRateKg: number | null = null;
+  let weeklyRatePct: number | null = null;
+  let adherenceStatus: RateAdherenceStatus = 'unknown';
   let initialLossText: string | null = null;
   let bandPosition: ComputedModels['bandPosition'] = null;
 
   const latestRecord = validRecords.length ? validRecords[validRecords.length - 1] : null;
 
-  if (latestRecord) {
-    const [t, w] = latestRecord;
+  // Select projection origin record: either latest valid record or last valid record <= originDay
+  let originRecord: WeightRecord | null = latestRecord;
+  let recordsUpToOrigin: WeightRecord[] = validRecords;
+  if (validRecords.length && options?.originDay != null) {
+    const filtered = validRecords.filter((r) => r[0] <= options.originDay!);
+    if (filtered.length) {
+      recordsUpToOrigin = filtered;
+      originRecord = filtered[filtered.length - 1];
+    } else {
+      recordsUpToOrigin = [validRecords[0]];
+      originRecord = validRecords[0];
+    }
+  }
+
+  let activeAdaptiveSlope: number | null = null;
+  const projectionEndDay = originRecord ? Math.min(maxDay, originRecord[0] + projDays) : maxDay;
+
+  if (latestRecord && originRecord) {
+    const [latestT, latestW] = latestRecord;
 
     if (typeof p.initialWeightKg === 'number' && Number.isFinite(p.initialWeightKg)) {
-      const diff = w - p.initialWeightKg;
+      const diff = latestW - p.initialWeightKg;
       initialLossText = `${formatSignedKg(diff)} kg desde inicio`;
     } else if (
       typeof p.initialWeightGreaterThanKg === 'number' &&
       Number.isFinite(p.initialWeightGreaterThanKg) &&
-      w < p.initialWeightGreaterThanKg
+      latestW < p.initialWeightGreaterThanKg
     ) {
-      initialLossText = `Pérdida > ${formatKg(p.initialWeightGreaterThanKg - w)} kg`;
+      initialLossText = `Pérdida > ${formatKg(p.initialWeightGreaterThanKg - latestW)} kg`;
     } else if (validRecords.length >= 2) {
       const first = validRecords[0];
-      initialLossText = `${formatSignedKg(w - first[1])} kg desde día ${first[0]}`;
+      initialLossText = `${formatSignedKg(latestW - first[1])} kg desde día ${first[0]}`;
     }
 
-    const lowRef = interpolateSeries(oldSeries, t);
-    const highRef = interpolateSeries(planSeries, t);
+    const lowRef = interpolateSeries(oldSeries, latestT);
+    const highRef = interpolateSeries(planSeries, latestT);
     if (lowRef !== null && highRef !== null) {
       const lo = Math.min(lowRef, highRef);
       const hi = Math.max(lowRef, highRef);
       bandPosition = {
         low: lo,
         high: hi,
-        status: w < lo ? 'below' : w > hi ? 'above' : 'inside',
+        status: latestW < lo ? 'below' : latestW > hi ? 'above' : 'inside',
       };
     }
 
-    // 28-day OLS slope for statistical projection & weekly rate
-    const recent = validRecords.filter((z) => z[0] >= t - 28);
+    // Gaussian smoothing across entire valid span
+    const firstDay = validRecords[0][0];
+    for (let j = firstDay; j <= latestT; j++) {
+      let num = 0;
+      let denom = 0;
+      for (let idx = 0; idx < validRecords.length; idx++) {
+        const dt = validRecords[idx][0] - j;
+        if (Math.abs(dt) > 15) continue;
+        const weight = Math.exp(-0.5 * (dt / 3) ** 2);
+        num += validRecords[idx][1] * weight;
+        denom += weight;
+      }
+      if (denom > 0) {
+        smooth.push([j, num / denom]);
+      }
+    }
+
+    // Projections computed from originRecord using recordsUpToOrigin
+    const [t0, w0] = originRecord;
+    const recent = recordsUpToOrigin.filter((z) => z[0] >= t0 - 28);
     const mx = recent.reduce((acc, z) => acc + z[0], 0) / recent.length;
     const my = recent.reduce((acc, z) => acc + z[1], 0) / recent.length;
     const den = recent.reduce((acc, z) => acc + (z[0] - mx) ** 2, 0);
     const slope = den ? recent.reduce((acc, z) => acc + (z[0] - mx) * (z[1] - my), 0) / den : 0;
 
-    // Prefer Theil-Sen adaptive slope if available for weekly rate indicator, fallback to OLS
-    const adaptiveSlope = adaptiveFit(recent);
-    if (adaptiveSlope !== null) {
-      weeklyRateKg = adaptiveSlope * 7;
+    activeAdaptiveSlope = adaptiveFit(recent);
+    if (activeAdaptiveSlope !== null) {
+      weeklyRateKg = activeAdaptiveSlope * 7;
     } else if (recent.length >= 2) {
       weeklyRateKg = slope * 7;
+    }
+
+    if (weeklyRateKg !== null && w0 > 0) {
+      weeklyRatePct = (weeklyRateKg / w0) * 100;
+      if (weeklyRatePct <= -1.05) adherenceStatus = 'too-fast';
+      else if (weeklyRatePct <= -0.3) adherenceStatus = 'optimal';
+      else if (weeklyRatePct <= 0.15) adherenceStatus = 'plateau';
+      else adherenceStatus = 'gaining';
     }
 
     const ok =
@@ -319,7 +515,7 @@ export function computeAllModels(dataset: Reto90Dataset): ComputedModels {
       ].every((v) => typeof v === 'number' && Number.isFinite(v)) && Boolean(p.sex);
 
     const tdee = ok
-      ? (10 * w + 6.25 * (p.heightCm ?? 0) - 5 * (p.age ?? 0) + (p.sex === 'male' ? 5 : -161)) *
+      ? (10 * w0 + 6.25 * (p.heightCm ?? 0) - 5 * (p.age ?? 0) + (p.sex === 'male' ? 5 : -161)) *
         (p.pal ?? 1)
       : 0;
     const bmr = ok && p.pal ? tdee / p.pal : 0;
@@ -345,49 +541,50 @@ export function computeAllModels(dataset: Reto90Dataset): ComputedModels {
     const iu = q.intakeUncertaintyKcal ?? 400;
     const m = (q.hybridPhysiologyPercent ?? 50) / 100;
 
-    // Gaussian smoothing across recorded span
-    const firstDay = validRecords[0][0];
-    for (let j = firstDay; j <= t; j++) {
-      let num = 0;
-      let denom = 0;
-      for (let idx = 0; idx < validRecords.length; idx++) {
-        const dt = validRecords[idx][0] - j;
-        if (Math.abs(dt) > 15) continue; // Negligible Gaussian weight beyond 5 sigma (sigma=3)
-        const weight = Math.exp(-0.5 * (dt / 3) ** 2);
-        num += validRecords[idx][1] * weight;
-        denom += weight;
-      }
-      if (denom > 0) {
-        smooth.push([j, num / denom]);
-      }
-    }
+    // Safe Weight-Loss Channel: -0.35%/wk (anti-stagnation) to -1.00%/wk (muscle-sparing)
+    // Smoothly decays toward healthy lower floor (BMI 19.5 if height is known, or 0.76 * w0)
+    const heightM =
+      typeof p.heightCm === 'number' && Number.isFinite(p.heightCm) && p.heightCm >= 110
+        ? p.heightCm / 100
+        : null;
+    const safeFloor = heightM ? 19.5 * heightM * heightM : w0 * 0.76;
+    const optimalMaintainCeiling = heightM ? 22.8 * heightM * heightM : w0 * 0.85;
 
-    // Precompute adaptive slope once for the current validRecords window
-    const activeAdaptiveSlope = adaptiveFit(recent);
-
-    for (let j = t; j <= maxDay; j++) {
-      const dt = j - t;
-      const st = w + slope * 60 * (1 - Math.exp(-dt / 60));
+    for (let j = t0; j <= projectionEndDay; j++) {
+      const dt = j - t0;
+      const st = w0 + slope * 60 * (1 - Math.exp(-dt / 60));
       stat.push([j, st]);
 
       let av: number | null = null;
       if (activeAdaptiveSlope !== null) {
-        av = w + ((activeAdaptiveSlope * 365) / Math.LN2) * (-Math.expm1((-Math.LN2 * dt) / 365));
+        av = w0 + ((activeAdaptiveSlope * 365) / Math.LN2) * (-Math.expm1((-Math.LN2 * dt) / 365));
         adaptive.push([j, av]);
       }
 
       if (ok) {
         const hallFn = (ee: number, ii: number) =>
-          w - ((ee - ii) / 22) * (1 - Math.exp((-Math.LN2 * dt) / 365));
+          w0 - ((ee - ii) / 22) * (1 - Math.exp((-Math.LN2 * dt) / 365));
         const v = hallFn(tdee, intake);
         phys.push([j, v]);
         hybrid.push([j, m * (av ?? v) + (1 - m) * st]);
         hallLow.push([j, hallFn(tdee * (1 + eu), Math.max(0, intake - iu))]);
         hallHigh.push([j, hallFn(tdee * (1 - eu), intake + iu)]);
       }
+
+      if (w0 > optimalMaintainCeiling && w0 > safeFloor + 1) {
+        const e0 = w0 - safeFloor;
+        const kSlow = ((0.0035 * w0) / 7) / e0;
+        const kFast = ((0.01 * w0) / 7) / e0;
+        safeUpper.push([j, safeFloor + e0 * Math.exp(-kSlow * dt)]);
+        safeLower.push([j, safeFloor + e0 * Math.exp(-kFast * dt)]);
+      } else {
+        // Already at or below healthy maintenance zone: steady ±0.6 kg maintenance corridor
+        safeUpper.push([j, w0 + 0.6]);
+        safeLower.push([j, Math.max(safeFloor, w0 - 0.6)]);
+      }
     }
 
-    // Retrospective validation (memoized once per dataset change)
+    // Retrospective validation across all valid records
     if (validRecords.length >= 4) {
       let sumErr = 0;
       let count = 0;
@@ -408,9 +605,18 @@ export function computeAllModels(dataset: Reto90Dataset): ComputedModels {
     }
   }
 
+  const healthyTarget = computeHealthyTarget(
+    dataset,
+    originRecord,
+    latestRecord,
+    activeAdaptiveSlope
+  );
+
   return {
     validRecords,
     maxDay,
+    originRecord,
+    projectionEndDay,
     series: {
       old: oldSeries,
       plan: planSeries,
@@ -423,9 +629,14 @@ export function computeAllModels(dataset: Reto90Dataset): ComputedModels {
     },
     hallLow,
     hallHigh,
+    safeUpper,
+    safeLower,
     energy,
     validation,
     weeklyRateKg,
+    weeklyRatePct,
+    adherenceStatus,
+    healthyTarget,
     latestRecord,
     initialLossText,
     bandPosition,
@@ -449,6 +660,9 @@ export function createEmptyDataset(initialWeightKg?: number): Reto90Dataset {
     preferences: {
       referenceBand: true,
       physiologyBand: false,
+      safeChannel: true,
+      healthyZoneBand: true,
+      projectionDays: DEFAULT_PROJECTION_DAYS,
       verticalZoom: 'auto',
       chartHeight: 460,
       verticalMarginPercent: 6,
@@ -462,7 +676,6 @@ export function createSampleDataset(): Reto90Dataset {
   const baseMs = Date.now() - 48 * DAY_MS;
   const baseDate = new Date(baseMs).toISOString().slice(0, 10);
 
-  // Realistic 48-day weight trajectory from ~88.5 kg down toward ~84.3 kg with natural daily fluctuations
   const offsets: Array<[number, number, boolean]> = [
     [0, 88.5, true],
     [1, 88.4, true],
@@ -492,7 +705,6 @@ export function createSampleDataset(): Reto90Dataset {
 
   const records: WeightRecord[] = offsets.map(([d, w, exact]) => [d, w, exact, true]);
 
-  // Reference plans over 114 days (step 7 days)
   const previous: number[] = [];
   const newPlan: number[] = [];
   for (let i = 0; i <= 17; i++) {
@@ -532,6 +744,9 @@ export function createSampleDataset(): Reto90Dataset {
     preferences: {
       referenceBand: true,
       physiologyBand: true,
+      safeChannel: true,
+      healthyZoneBand: true,
+      projectionDays: DEFAULT_PROJECTION_DAYS,
       verticalZoom: 'auto',
       chartHeight: 460,
       verticalMarginPercent: 6,

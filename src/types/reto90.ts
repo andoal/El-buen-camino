@@ -12,7 +12,7 @@ export type SeriesKey =
 
 export type Point2D = [dayOffset: number, weightKg: number];
 
-export type VerticalZoomMode = 'auto' | 'ref' | 'fixed';
+export type VerticalZoomMode = 'auto' | 'ref' | 'healthy' | 'fixed';
 
 export interface ProfileData {
   age?: number | null;
@@ -49,6 +49,9 @@ export interface ReferencesData {
 export interface PreferencesData {
   referenceBand?: boolean;
   physiologyBand?: boolean;
+  safeChannel?: boolean;
+  healthyZoneBand?: boolean;
+  projectionDays?: number;
   verticalZoom?: VerticalZoomMode | 'goal';
   chartHeight?: number;
   verticalMarginPercent?: number;
@@ -96,15 +99,42 @@ export interface ValidationMetrics {
   testCount: number;
 }
 
+export type RateAdherenceStatus = 'optimal' | 'too-fast' | 'plateau' | 'gaining' | 'unknown';
+
+export interface HealthyTargetInfo {
+  hasHeight: boolean;
+  bmiCurrent: number | null;
+  whoMinKg: number | null;
+  whoMaxKg: number | null;
+  optimalLowKg: number | null;
+  optimalHighKg: number | null;
+  optimalCenterKg: number | null;
+  leanMassTargetKg: number | null;
+  recommendedTargetKg: number | null;
+  methodLabel: string;
+  adaptiveEquilibriumKg: number | null;
+  daysToHealthyThreshold: number | null;
+  daysToOptimalTarget: number | null;
+  safeDaysToTargetMin: number | null;
+  safeDaysToTargetMax: number | null;
+}
+
 export interface ComputedModels {
   validRecords: WeightRecord[];
   maxDay: number;
+  originRecord: WeightRecord | null;
+  projectionEndDay: number;
   series: Record<SeriesKey, Point2D[]>;
   hallLow: Point2D[];
   hallHigh: Point2D[];
+  safeUpper: Point2D[];
+  safeLower: Point2D[];
   energy: EnergyMetrics;
   validation: ValidationMetrics;
   weeklyRateKg: number | null;
+  weeklyRatePct: number | null;
+  adherenceStatus: RateAdherenceStatus;
+  healthyTarget: HealthyTargetInfo;
   latestRecord: WeightRecord | null;
   initialLossText: string | null;
   bandPosition: {
